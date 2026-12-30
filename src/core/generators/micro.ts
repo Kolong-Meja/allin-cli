@@ -632,7 +632,11 @@ export class MicroGenerator implements MicroGeneratorBuilder {
       );
 
       await this.executePackageManager(
-        executeConditioningPmCommand,
+        // `pnpm dlx tsc` downloads the unrelated `tsc` package, so run the
+        // TypeScript compiler installed in the project instead.
+        params.selectedPackageManager === 'pnpm'
+          ? (['pnpm', ['exec']] as const)
+          : executeConditioningPmCommand,
         // Newer TypeScript versions generate `"types": []`, which hides @types/node.
         isBackend(params.projectType)
           ? [
