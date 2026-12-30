@@ -626,29 +626,47 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         'Warning Information',
         `You can initialize ${chalk.bold('Typescript')} later.`,
       );
+    } else {
+      params.spinner.start(
+        `Initializing ${chalk.bold('Typescript')} into ${chalk.bold(params.projectName)}, please wait for a moment.`,
+      );
+
+      await this.executePackageManager(
+        executeConditioningPmCommand,
+        // Newer TypeScript versions generate `"types": []`, which hides @types/node.
+        isBackend(params.projectType)
+          ? [
+              'tsc',
+              '--init',
+              '--types',
+              'node',
+              '--rootDir',
+              '.',
+              '--outDir',
+              'dist',
+            ]
+          : ['tsc', '--init'],
+        {
+          cwd: params.desPath,
+        },
+      );
+
+      params.spinner.succeed(
+        `Initializing ${chalk.bold('Typescript')} succeed.`,
+      );
     }
 
-    params.spinner.start(
-      `Initializing ${chalk.bold('Typescript')} into ${chalk.bold(params.projectName)}, please wait for a moment.`,
-    );
-
-    await this.executePackageManager(
-      executeConditioningPmCommand,
-      ['tsc', '--init'],
-      {
-        cwd: params.desPath,
-      },
-    );
-
-    params.spinner.succeed(`Initializing ${chalk.bold('Typescript')} succeed.`);
+    const isJsBackend =
+      isBackend(params.projectType) &&
+      fse.existsSync(path.join(params.desPath, 'app.js'));
 
     params.spinner.start(`Start renaming .js files to .ts`);
 
     const renamePairs: [string, string][] = isBackend(params.projectType)
       ? [
           [
-            path.join(params.desPath, 'index.js'),
-            path.join(params.desPath, 'index.ts'),
+            path.join(params.desPath, 'app.js'),
+            path.join(params.desPath, 'app.ts'),
           ],
         ]
       : [
@@ -678,6 +696,50 @@ export class MicroGenerator implements MicroGeneratorBuilder {
 
     params.spinner.succeed(
       `All file renames complete for ${chalk.bold(params.projectName)}.`,
+    );
+
+    if (isJsBackend) {
+      await this.__setTypescriptScripts(params.desPath);
+    }
+
+    if (params.selectedframework === 'vanilla') {
+      await this.__addVanillaTypescriptFiles(params.desPath);
+    }
+  }
+
+  private async __setTypescriptScripts(desPath: string) {
+    const packageJsonPath = path.join(desPath, 'package.json');
+    const packageJson = await fse.readJSON(packageJsonPath);
+    const hasTsConfig = await fse.pathExists(
+      path.join(desPath, 'tsconfig.json'),
+    );
+
+    packageJson.main = 'dist/app.js';
+    packageJson.scripts = {
+      ...packageJson.scripts,
+      // Without a tsconfig.json, tsc needs the entry file and options inline.
+      // --ignoreConfig avoids an error when a parent folder has a tsconfig.json.
+      build: hasTsConfig
+        ? 'tsc'
+        : 'tsc app.ts --ignoreConfig --outDir dist --module nodenext --target es2022 --types node --strict --skipLibCheck',
+      start: 'node dist/app.js',
+    };
+
+    await fse.writeJSON(packageJsonPath, packageJson, { spaces: 2 });
+  }
+
+  private async __addVanillaTypescriptFiles(desPath: string) {
+    // Replace the renamed JavaScript sources with their typed versions.
+    await fse.copy(
+      path.join(BASE_PATH, 'templates/addons/typescript/vanilla'),
+      path.join(desPath, 'src'),
+    );
+
+    const indexHtmlPath = path.join(desPath, 'index.html');
+    const indexHtml = await fse.readFile(indexHtmlPath, 'utf-8');
+    await fse.writeFile(
+      indexHtmlPath,
+      indexHtml.replace('/src/main.js', '/src/main.ts'),
     );
   }
 
