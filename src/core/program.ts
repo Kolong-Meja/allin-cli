@@ -6,6 +6,9 @@ import { CreateCommand } from './commands/create.js';
 export async function generateProgram(): Promise<void> {
   program.name(__config.appName.toLowerCase()).description(__config.appDesc);
 
+  // Keep the global --version from swallowing `create --version <version>`.
+  program.enablePositionalOptions();
+
   program.option(
     '-v, --version',
     `Action to get information about the current version of ${__gradientColor(

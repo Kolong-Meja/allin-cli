@@ -95,7 +95,9 @@ export function __isContainHarassmentWords(
   value: string,
   words: string[],
 ): boolean {
-  const _isContainDirtyWord = words.some((e) => value.includes(e));
+  // Match whole words only, so "digital" is not flagged because of "git".
+  const normalized = ` ${value.split(/[^a-zA-Z]+/).join(' ')} `;
+  const _isContainDirtyWord = words.some((e) => normalized.includes(` ${e} `));
 
   return _isContainDirtyWord;
 }

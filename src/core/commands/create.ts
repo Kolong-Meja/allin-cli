@@ -34,7 +34,11 @@ import path from 'path';
 import { BackendGenerator } from '../generators/backend.js';
 import { FrontendGenerator } from '../generators/frontend.js';
 import { MicroGenerator } from '../generators/micro.js';
-import { __commitRollback, __rollback } from '@/utils/rollback.js';
+import {
+  __commitRollback,
+  __hasActiveBackup,
+  __rollback,
+} from '@/utils/rollback.js';
 
 export class CreateCommand implements CreateCommandBuilder {
   static #instance?: CreateCommand;
@@ -57,6 +61,7 @@ export class CreateCommand implements CreateCommandBuilder {
     const start = performance.now();
     let spinner;
     let projectDesPath: string | undefined;
+    let isDesPathPreExisting = false;
 
     try {
       // VALIDATE PROJECT TYPE
@@ -181,6 +186,7 @@ export class CreateCommand implements CreateCommandBuilder {
       __pathNotFound(userProjectDir);
 
       projectDesPath = path.join(userProjectDir, userProjectName);
+      isDesPathPreExisting = await fse.pathExists(projectDesPath);
 
       const additionalFeaturesQuestion = await inquirer.prompt([
         {
@@ -262,6 +268,8 @@ export class CreateCommand implements CreateCommandBuilder {
         `Your ${chalk.bold(userProjectName)} is already created. Executed for ${chalk.bold(convertToSeconds)} s`,
       );
     } catch (error: Mixed) {
+      process.exitCode = 1;
+
       if (spinner) {
         spinner.fail('Failed to create project.\n');
       }
@@ -274,7 +282,9 @@ export class CreateCommand implements CreateCommandBuilder {
       const tempPath = path.join(BASE_PATH, 'templates', 'temp');
       this.__removeUnusedProject(tempPath);
       
-      if (projectDesPath) {
+      // A pre-existing folder without a backup was never touched by us,
+      // so it must not be removed.
+      if (projectDesPath && (!isDesPathPreExisting || __hasActiveBackup())) {
         try {
           const restored = await __rollback(projectDesPath);
           warnBox(
@@ -347,6 +357,7 @@ export class CreateCommand implements CreateCommandBuilder {
       projectDir: param.userProjectDir,
       isUsingCacheProject: param.reuseProject,
       cachedEntries: param.cachedForType,
+      selectedTools: param.selectedTools ?? [],
     });
   }
 }

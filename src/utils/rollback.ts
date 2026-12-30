@@ -19,6 +19,10 @@ export async function __backupIfExists(targetPath: string): Promise<boolean> {
   return true;
 }
 
+export function __hasActiveBackup(): boolean {
+  return __activeBackupPath !== null;
+}
+
 export async function __commitRollback(): Promise<void> {
   if (!__activeBackupPath) {
     return;

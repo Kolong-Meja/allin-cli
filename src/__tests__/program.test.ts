@@ -22,6 +22,7 @@ const mockProgram = {
   helpCommand: jest.fn().mockReturnThis(),
   summary: jest.fn().mockReturnThis(),
   action: jest.fn().mockReturnThis(),
+  enablePositionalOptions: jest.fn().mockReturnThis(),
   parse: jest.fn(),
 };
 

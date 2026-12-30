@@ -68,6 +68,7 @@ export class BackendGenerator implements GeneratorBuilder {
     }
 
     const desPath = path.join(params.projectDir, params.projectName);
+    __unableOverwriteProject(desPath, params.optionValues);
     await __backupIfExists(desPath);
 
     await this.microGenerator.__loadCachedProject(
