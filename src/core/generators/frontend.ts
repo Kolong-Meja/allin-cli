@@ -67,6 +67,7 @@ export class FrontendGenerator implements GeneratorBuilder {
     }
 
     const desPath = path.join(params.projectDir, params.projectName);
+    __unableOverwriteProject(desPath, params.optionValues);
     await __backupIfExists(desPath);
 
     await this.microGenerator.__loadCachedProject(
@@ -162,13 +163,16 @@ export class FrontendGenerator implements GeneratorBuilder {
     // ------------------------------------------------------------------------
     // OPTIONAL DOCKER SETUP
     // ------------------------------------------------------------------------
-    if (params.optionValues.docker) {
+    const isDockerComposeSelected =
+      params.selectedTools?.includes('docker-compose') ?? false;
+    if (params.optionValues.docker || isDockerComposeSelected) {
       const { addDocker, addDockerBake } = await inquirer.prompt([
         {
           name: 'addDocker',
           type: 'confirm',
           message: 'Do you want us to add docker to your project? (optional)',
           default: false,
+          when: () => !isDockerComposeSelected,
         },
         {
           name: 'addDockerBake',
@@ -179,10 +183,10 @@ export class FrontendGenerator implements GeneratorBuilder {
         },
       ]);
 
-      if (addDocker) {
+      if (isDockerComposeSelected || addDocker) {
         await microGenerator.setupDocker({
           spinner: params.spinner,
-          isAddingDocker: addDocker,
+          isAddingDocker: true,
           isAddingBake: addDockerBake,
           selectedPackageManager: params.optionValues.packageManager,
           desPath: tempDir,
@@ -205,7 +209,15 @@ export class FrontendGenerator implements GeneratorBuilder {
       },
     ]);
 
-    const selectedDeps = dependencyPrompt[selectedFramework.promptKey];
+    const globalTools = (params.selectedTools ?? []).filter((tool) =>
+      ['eslint', 'prettier', 'ky', 'dotenv'].includes(tool),
+    );
+    const selectedDeps: string[] = Array.from(
+      new Set([
+        ...dependencyPrompt[selectedFramework.promptKey],
+        ...globalTools,
+      ]),
+    );
 
     if (selectedDeps.length < 1) {
       const userRealName = await __getUserRealName();

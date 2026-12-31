@@ -134,10 +134,6 @@ export class MicroGenerator implements MicroGeneratorBuilder {
   }
 
   public async setupOthers(params: __SetupOthersParams) {
-    if (params.optionValues.git) {
-      await this.__addGit(params.spinner, params.desPath);
-    }
-
     if (
       params.optionValues.packageManager &&
       !isEmptyString(params.optionValues.packageManager)
@@ -199,6 +195,11 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         projectType: params.projectType,
         desPath: params.desPath,
       });
+    }
+
+    // Must stay last so the first commit contains every generated file.
+    if (params.optionValues.git) {
+      await this.__addGit(params.spinner, params.desPath);
     }
   }
 
@@ -272,10 +273,7 @@ export class MicroGenerator implements MicroGeneratorBuilder {
   ): Promise<void> {
     const entryPath = path.join(cacheBasePath, projectType, cacheName);
 
-    await fse.ensureDir(entryPath).catch((error: Mixed) => {
-      errorBox(error);
-      process.exit(0);
-    });
+    await fse.ensureDir(entryPath);
 
     await fse.copy(entryPath, desPath);
   }
@@ -301,7 +299,9 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         ? 'npm.Dockerfile'
         : params.selectedPackageManager === 'pnpm'
           ? 'pnpm.Dockerfile'
-          : 'bun.Dockerfile';
+          : params.selectedPackageManager === 'yarn'
+            ? 'yarn.Dockerfile'
+            : 'bun.Dockerfile';
 
     const dockerFilePaths = this.__getDockerPaths(
       dockerFileBasedOnPm,
@@ -331,7 +331,9 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         ? 'npm.Dockerfile'
         : params.selectedPackageManager === 'pnpm'
           ? 'pnpm.Dockerfile'
-          : 'bun.Dockerfile';
+          : params.selectedPackageManager === 'yarn'
+            ? 'yarn.Dockerfile'
+            : 'bun.Dockerfile';
 
     const dockerFilePaths = this.__getDockerPaths(
       dockerFileBasedOnPm,
@@ -374,6 +376,7 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         'Warning Information',
         `You can run ${chalk.bold('git init')} later.`,
       );
+      return;
     }
 
     spinner.start(`Initializing Git repository, please wait for a moment.`);
@@ -382,7 +385,39 @@ export class MicroGenerator implements MicroGeneratorBuilder {
       cwd: desPath,
     });
 
-    spinner.succeed(`Git repository successfully initialized.`);
+    // Keep dependencies and secrets out of the first commit.
+    const gitignorePath = path.join(desPath, '.gitignore');
+    if (!(await fse.pathExists(gitignorePath))) {
+      await fse.writeFile(
+        gitignorePath,
+        [
+          'node_modules/',
+          'dist/',
+          'build/',
+          'coverage/',
+          '.next/',
+          '.astro/',
+          '.svelte-kit/',
+          '.env',
+          '.env.*',
+          '!.env.example',
+          '*.log',
+          '',
+        ].join('\n'),
+      );
+    }
+
+    try {
+      await execa('git', ['add', '--all'], { cwd: desPath });
+      await execa('git', ['commit', '-m', 'Initial commit'], { cwd: desPath });
+    } catch (error: Mixed) {
+      // e.g. missing git identity; not worth discarding the whole project.
+      spinner.warn('Git repository initialized, but the first commit failed.');
+      warnBox('Warning Information', error.stderr || error.message);
+      return;
+    }
+
+    spinner.succeed(`Git repository initialized with the first commit.`);
   }
 
   private async __addLicense(params: __AddLicenseParams) {
@@ -591,29 +626,51 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         'Warning Information',
         `You can initialize ${chalk.bold('Typescript')} later.`,
       );
+    } else {
+      params.spinner.start(
+        `Initializing ${chalk.bold('Typescript')} into ${chalk.bold(params.projectName)}, please wait for a moment.`,
+      );
+
+      await this.executePackageManager(
+        // `pnpm dlx tsc` downloads the unrelated `tsc` package, so run the
+        // TypeScript compiler installed in the project instead.
+        params.selectedPackageManager === 'pnpm'
+          ? (['pnpm', ['exec']] as const)
+          : executeConditioningPmCommand,
+        // Newer TypeScript versions generate `"types": []`, which hides @types/node.
+        isBackend(params.projectType)
+          ? [
+              'tsc',
+              '--init',
+              '--types',
+              'node',
+              '--rootDir',
+              '.',
+              '--outDir',
+              'dist',
+            ]
+          : ['tsc', '--init'],
+        {
+          cwd: params.desPath,
+        },
+      );
+
+      params.spinner.succeed(
+        `Initializing ${chalk.bold('Typescript')} succeed.`,
+      );
     }
 
-    params.spinner.start(
-      `Initializing ${chalk.bold('Typescript')} into ${chalk.bold(params.projectName)}, please wait for a moment.`,
-    );
-
-    await this.executePackageManager(
-      executeConditioningPmCommand,
-      ['tsc', '--init'],
-      {
-        cwd: params.desPath,
-      },
-    );
-
-    params.spinner.succeed(`Initializing ${chalk.bold('Typescript')} succeed.`);
+    const isJsBackend =
+      isBackend(params.projectType) &&
+      fse.existsSync(path.join(params.desPath, 'app.js'));
 
     params.spinner.start(`Start renaming .js files to .ts`);
 
     const renamePairs: [string, string][] = isBackend(params.projectType)
       ? [
           [
-            path.join(params.desPath, 'index.js'),
-            path.join(params.desPath, 'index.ts'),
+            path.join(params.desPath, 'app.js'),
+            path.join(params.desPath, 'app.ts'),
           ],
         ]
       : [
@@ -643,6 +700,50 @@ export class MicroGenerator implements MicroGeneratorBuilder {
 
     params.spinner.succeed(
       `All file renames complete for ${chalk.bold(params.projectName)}.`,
+    );
+
+    if (isJsBackend) {
+      await this.__setTypescriptScripts(params.desPath);
+    }
+
+    if (params.selectedframework === 'vanilla') {
+      await this.__addVanillaTypescriptFiles(params.desPath);
+    }
+  }
+
+  private async __setTypescriptScripts(desPath: string) {
+    const packageJsonPath = path.join(desPath, 'package.json');
+    const packageJson = await fse.readJSON(packageJsonPath);
+    const hasTsConfig = await fse.pathExists(
+      path.join(desPath, 'tsconfig.json'),
+    );
+
+    packageJson.main = 'dist/app.js';
+    packageJson.scripts = {
+      ...packageJson.scripts,
+      // Without a tsconfig.json, tsc needs the entry file and options inline.
+      // --ignoreConfig avoids an error when a parent folder has a tsconfig.json.
+      build: hasTsConfig
+        ? 'tsc'
+        : 'tsc app.ts --ignoreConfig --outDir dist --module nodenext --target es2022 --types node --strict --skipLibCheck',
+      start: 'node dist/app.js',
+    };
+
+    await fse.writeJSON(packageJsonPath, packageJson, { spaces: 2 });
+  }
+
+  private async __addVanillaTypescriptFiles(desPath: string) {
+    // Replace the renamed JavaScript sources with their typed versions.
+    await fse.copy(
+      path.join(BASE_PATH, 'templates/addons/typescript/vanilla'),
+      path.join(desPath, 'src'),
+    );
+
+    const indexHtmlPath = path.join(desPath, 'index.html');
+    const indexHtml = await fse.readFile(indexHtmlPath, 'utf-8');
+    await fse.writeFile(
+      indexHtmlPath,
+      indexHtml.replace('/src/main.js', '/src/main.ts'),
     );
   }
 
@@ -690,7 +791,9 @@ export class MicroGenerator implements MicroGeneratorBuilder {
 
     await this.executePackageManager(
       executeInstallBasedOnPm,
-      ['install', '--save', ...params.selectedDependencies],
+      params.selectedPackageManager === 'yarn'
+        ? ['add', ...params.selectedDependencies]
+        : ['install', '--save', ...params.selectedDependencies],
       {
         cwd: params.desPath,
         timeout: INSTALL_TIMEOUT_MS,
@@ -828,7 +931,18 @@ export class MicroGenerator implements MicroGeneratorBuilder {
       )} dependencies, please wait for a moment.`,
     );
 
-    await execa(`${params.selectedPackageManager}`, ['update'], {
+    let updateArgs = ['update'];
+
+    if (params.selectedPackageManager === 'yarn') {
+      const { stdout } = await execa('yarn', ['--version'], {
+        cwd: params.desPath,
+      });
+      updateArgs = stdout.trim().startsWith('1.')
+        ? ['upgrade']
+        : ['up', '-R', '*'];
+    }
+
+    await execa(`${params.selectedPackageManager}`, updateArgs, {
       cwd: params.desPath,
     });
 
@@ -846,9 +960,15 @@ export class MicroGenerator implements MicroGeneratorBuilder {
 
     const packageJsonFilePath = path.join(params.desPath, 'package.json');
     const packageJsonFile = await fse.readJSON(packageJsonFilePath);
-    packageJsonFile.author = params.optionValues.author;
-    packageJsonFile.description = params.optionValues.description;
-    packageJsonFile.version = params.optionValues.version;
+    if (hasValue(params.optionValues.author)) {
+      packageJsonFile.author = params.optionValues.author;
+    }
+    if (hasValue(params.optionValues.description)) {
+      packageJsonFile.description = params.optionValues.description;
+    }
+    if (hasValue(params.optionValues.version)) {
+      packageJsonFile.version = params.optionValues.version;
+    }
 
     await fse.writeJSON(packageJsonFilePath, packageJsonFile, { spaces: 2 });
 
@@ -969,10 +1089,13 @@ export class MicroGenerator implements MicroGeneratorBuilder {
         ? (['npm', []] as const)
         : packageManager === 'pnpm'
           ? (['pnpm', []] as const)
-          : (['bun', []] as const);
+          : packageManager === 'yarn'
+            ? (['yarn', []] as const)
+            : (['bun', []] as const);
     }
 
-    return packageManager === 'npm'
+    // Yarn Classic has no `dlx`, so yarn projects use npx here.
+    return packageManager === 'npm' || packageManager === 'yarn'
       ? (['npx', []] as const)
       : packageManager === 'pnpm'
         ? (['pnpm', ['dlx']] as const)

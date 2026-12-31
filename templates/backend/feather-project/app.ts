@@ -38,8 +38,8 @@ const app = koa<ServiceTypes>(feathers());
 app.use(serveStatic('.'));
 app.use(errorHandler());
 app.use(bodyParser());
-app.use('messages', new MessageService());
 app.configure(rest());
+app.use('messages', new MessageService());
 
 app
   .listen(3030)

@@ -62,6 +62,10 @@ async function __fetchLatestVersion(
 export async function __checkForUpdate(
   current: PackageInfo,
 ): Promise<UpdateCheckResult | null> {
+  // The development package is private and its name belongs to another package
+  // on npm, so only published builds check for updates.
+  if (__packageJsonFile.private === true) return null;
+
   const cached = await __readCache();
   const isCacheFresh =
     cached !== null && Date.now() - cached.checkedAt < UPDATE_CHECK_INTERVAL_MS;
